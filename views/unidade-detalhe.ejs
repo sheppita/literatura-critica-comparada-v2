@@ -66,38 +66,29 @@
     <% } else { %>
       <p class="meta-ficha">
         <span class="versao">
-          v<%= ficha.versao_atual %>
           <% if (ficha.atualizado_em) { %>
-            · Editada em <%= new Date(ficha.atualizado_em).toLocaleDateString('pt-BR') %>
+            Editada em <%= new Date(ficha.atualizado_em).toLocaleDateString('pt-BR') %>
           <% } %>
         </span>
       </p>
 
-      <!-- SE FOR FICHA NOVA -->
-      <% if (ficha.modelo === 'novo') { %>
-        <div class="ficha-conteudo">
-          <% if (ficha.problema) { %>
-            <h3>Problema da Aula</h3>
-            <p style="white-space: pre-wrap;"><%= ficha.problema %></p>
-          <% } %>
+      <div class="ficha-conteudo">
+        <% if (ficha.problema) { %>
+          <h3>Problema da Aula</h3>
+          <p style="white-space: pre-wrap;"><%= ficha.problema %></p>
+        <% } %>
                 
-          <% if (ficha.apresentacao) { %>
-            <h3>Apresentação</h3>
-            <p style="white-space: pre-wrap;"><%= ficha.apresentacao %></p>
-          <% } %>
-        </div>
-      <% } else { %>
-        <!-- SE FOR FICHA ANTIGA (Quill) -->
-        <% if (ficha.conteudo_html) { %>
-          <div class="ficha-conteudo">
-            <%- ficha.conteudo_html %>
-          </div>
-        <% } else { %>
+        <% if (ficha.apresentacao) { %>
+          <h3>Apresentação</h3>
+          <p style="white-space: pre-wrap;"><%= ficha.apresentacao %></p>
+        <% } %>
+
+        <% if (!ficha.problema && !ficha.apresentacao) { %>
           <p class="aviso-vazio">
             Ficha ainda em branco.
           </p>
         <% } %>
-      <% } %>
+      </div>
 
       <p style="margin-top: 2rem; display: flex; gap: 0.75rem; flex-wrap: wrap;">
         <a href="/unidades/<%= unidade.id %>/ficha/editar" class="botao-ghost">

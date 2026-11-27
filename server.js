@@ -166,7 +166,7 @@ app.post("/unidades/nova", async (req, res) => {
 
   const descricao = aceitaDescricao(tipo) ? descricaoRaw : null;
   const erros = [];
-  
+
   if (!TIPOS_VALIDOS.includes(tipo)) erros.push("Tipo inválido.");
   if (!titulo) erros.push("O título é obrigatório.");
   if (tipo !== "tema" && pergunta) erros.push("Pergunta norteadora só existe em tema.");
@@ -203,6 +203,7 @@ app.post("/unidades/nova", async (req, res) => {
   );
 
   if (tipo === "aula") {
+    // [ALTERADO] Ficha criada já no modelo único 'novo' (o banco não tem mais 'antigo')
     await pool.query("INSERT INTO fichas (aula_id, modelo) VALUES ($1, 'novo') ON CONFLICT (aula_id) DO NOTHING", [insertR.rows[0].id]);
   }
 
@@ -280,7 +281,7 @@ app.get("/unidades/:id/excluir", async (req, res) => {
   const u = r.rows[0];
 
   const filhosR = await pool.query("SELECT id, tipo, titulo, codigo FROM unidades WHERE superior_id = $1 AND arquivada = false", [id]);
-  
+
   filhosR.rows.sort((a, b) => {
     function extrairNumeros(titulo) {
       const match = String(titulo).match(/^(\d+(?:\.\d+)*)/);
@@ -322,9 +323,8 @@ app.post("/unidades/:id/excluir", async (req, res) => {
   await pool.query("DELETE FROM unidades WHERE id = $1", [id]);
   res.redirect(u.superior_id ? `/unidades/${u.superior_id}` : "/");
 });
-
 // ==========================================
-// FICHAS DE AULA
+// FICHAS DE AULA (MODELO ÚNICO — SEM VERSIONAMENTO)
 // ==========================================
 
 app.get("/unidades/:id/ficha/editar", async (req, res) => {
@@ -334,21 +334,21 @@ app.get("/unidades/:id/ficha/editar", async (req, res) => {
   const unidade = ur.rows[0];
   if (unidade.tipo !== "aula") return res.status(400).type("text/plain").send("Só aulas têm ficha.");
 
-  const fr = await pool.query(`SELECT id, conteudo_html, versao_atual, criado_em, atualizado_em, modelo, problema, apresentacao FROM fichas WHERE aula_id = $1`, [id]);
+  // [ALTERADO] Busca só os campos do modelo novo — sem conteudo_html, sem versao_atual
+  const fr = await pool.query(
+    `SELECT id, problema, apresentacao, criado_em, atualizado_em
+       FROM fichas WHERE aula_id = $1`,
+    [id]
+  );
   if (fr.rows.length === 0) return res.status(404).type("text/plain").send("Ficha não encontrada.");
   const ficha = fr.rows[0];
   const cadeia = await cadeiaDeSuperiores(unidade.superior_id);
 
-  let conflito = req.query.conflito === "1" ? { versaoQueAbri: Number(req.query.versao_que_abri) || 0, versaoAtual: ficha.versao_atual } : null;
-
-  if (ficha.modelo === "novo") {
-    return res.render("ficha-editor-novo", {
-      titulo: `Editar Ficha — ${unidade.titulo}`, unidade, ficha, cadeia,
-      valores: { problema: ficha.problema || "", apresentacao: ficha.apresentacao || "" }, erros: []
-    });
-  }
-
-  res.render("ficha-editor", { titulo: `Editar Ficha — ${unidade.titulo}`, unidade, ficha, cadeia, valores: { conteudo_html: ficha.conteudo_html || "" }, erros: [], conflito });
+  // [ALTERADO] Sempre renderiza o editor do modelo novo
+  res.render("ficha-editor-novo", {
+    titulo: `Editar Ficha — ${unidade.titulo}`, unidade, ficha, cadeia,
+    valores: { problema: ficha.problema || "", apresentacao: ficha.apresentacao || "" }, erros: []
+  });
 });
 
 app.post("/unidades/:id/ficha/editar", async (req, res) => {
@@ -358,138 +358,36 @@ app.post("/unidades/:id/ficha/editar", async (req, res) => {
   const unidade = ur.rows[0];
   if (unidade.tipo !== "aula") return res.status(400).type("text/plain").send("Só aulas têm ficha.");
 
-  const fr = await pool.query(`SELECT id, conteudo_html, versao_atual, modelo, problema, apresentacao FROM fichas WHERE aula_id = $1`, [id]);
-  const ficha = fr.rows.length > 0 ? fr.rows[0] : null;
-  if (!ficha) return res.status(404).type("text/plain").send("Ficha não encontrada.");
-
-  if (ficha.modelo === "novo") {
-    const problema = String(req.body.problema || "").trim();
-    const apresentacao = String(req.body.apresentacao || "").trim();
-    if (ficha.problema === problema && ficha.apresentacao === apresentacao) return res.redirect(`/unidades/${id}?salvo=0`);
-
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const updateR = await client.query(
-        `UPDATE fichas SET problema = $1, apresentacao = $2, versao_atual = versao_atual + 1, atualizado_em = now() WHERE id = $3 RETURNING versao_atual`,
-        [problema, apresentacao, ficha.id]
-      );
-      const novaVersao = updateR.rows[0].versao_atual;
-      const historicoJson = JSON.stringify({ problema, apresentacao });
-      await client.query(
-        `INSERT INTO fichas_versoes (ficha_id, numero_versao, conteudo_html, motivo, estado_texto, estado_bibliografia) VALUES ($1, $2, $3, $4, 'rascunho', 'pendente')`,
-        [ficha.id, novaVersao, historicoJson, "Salvamento Manual"]
-      );
-      await client.query("COMMIT");
-      res.redirect(`/unidades/${id}?salvo=1`);
-    } catch (err) {
-      await client.query("ROLLBACK");
-      console.error("Erro ao salvar ficha:", err.message);
-      res.status(500).type("text/plain").send("Erro interno ao salvar.");
-    } finally {
-      client.release();
-    }
-    return;
-  }
-
-  // Modelo antigo
-  const conteudo_html = String(req.body.conteudo_html || "");
-  const versaoQueAbri = Number(req.body.versao_que_abri) || 0;
-  const forcar = String(req.body.forcar || "") === "1";
-
-  if (!forcar && versaoQueAbri > 0 && versaoQueAbri !== ficha.versao_atual) {
-    return res.status(400).render("ficha-editor", { titulo: `Editar Ficha — ${unidade.titulo}`, unidade, ficha, cadeia: await cadeiaDeSuperiores(unidade.superior_id), valores: { conteudo_html }, erros: [], conflito: { versaoQueAbri, versaoAtual: ficha.versao_atual } });
-  }
-  if (ficha.conteudo_html === conteudo_html) return res.redirect(`/unidades/${id}?salvo=0`);
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const updateR = await client.query(
-      `UPDATE fichas SET conteudo_html = $1, versao_atual = versao_atual + 1, atualizado_em = now() WHERE id = $2 AND ($3::boolean = true OR versao_atual = $4) RETURNING versao_atual`,
-      [conteudo_html, ficha.id, forcar, ficha.versao_atual]
-    );
-    if (updateR.rows.length === 0) {
-      await client.query("ROLLBACK");
-      return res.status(400).type("text/plain").send("Conflito de versão.");
-    }
-    await client.query(
-      `INSERT INTO fichas_versoes (ficha_id, numero_versao, conteudo_html, motivo, estado_texto, estado_bibliografia) VALUES ($1, $2, $3, $4, 'rascunho', 'pendente')`,
-      [ficha.id, updateR.rows[0].versao_atual, conteudo_html, forcar ? "Salvamento Forçado" : "Salvamento Manual"]
-    );
-    await client.query("COMMIT");
-    res.redirect(`/unidades/${id}?salvo=1`);
-  } catch (err) {
-    await client.query("ROLLBACK");
-    res.status(500).type("text/plain").send("Erro interno.");
-  } finally {
-    client.release();
-  }
-});
-
-app.get("/unidades/:id/ficha/versoes", async (req, res) => {
-  const id = Number(req.params.id);
-  const ur = await pool.query("SELECT id, tipo, titulo, superior_id FROM unidades WHERE id = $1", [id]);
-  if (ur.rows.length === 0) return res.status(404).type("text/plain").send("Unidade não encontrada.");
-  const unidade = ur.rows[0];
-  if (unidade.tipo !== "aula") return res.status(400).type("text/plain").send("Só aulas têm ficha.");
-
-  const fr = await pool.query("SELECT id, versao_atual FROM fichas WHERE aula_id = $1", [id]);
+  // [ALTERADO] Busca só o necessário
+  const fr = await pool.query(
+    `SELECT id, problema, apresentacao FROM fichas WHERE aula_id = $1`,
+    [id]
+  );
   if (fr.rows.length === 0) return res.status(404).type("text/plain").send("Ficha não encontrada.");
   const ficha = fr.rows[0];
-  const versoesR = await pool.query(`SELECT id, numero_versao, motivo, criado_em, LENGTH(conteudo_html) AS tamanho FROM fichas_versoes WHERE ficha_id = $1 ORDER BY numero_versao DESC`, [ficha.id]);
-  const cadeia = await cadeiaDeSuperiores(unidade.superior_id);
 
-  res.render("ficha-versoes", { titulo: `Histórico — ${unidade.titulo}`, unidade, ficha, cadeia, versoes: versoesR.rows });
-});
+  const problema = String(req.body.problema || "").trim();
+  const apresentacao = String(req.body.apresentacao || "").trim();
 
-app.get("/unidades/:id/ficha/versoes/:numero", async (req, res) => {
-  const id = Number(req.params.id);
-  const numero = Number(req.params.numero);
-  const ur = await pool.query("SELECT id, tipo, titulo, superior_id FROM unidades WHERE id = $1", [id]);
-  if (ur.rows.length === 0) return res.status(404).type("text/plain").send("Unidade não encontrada.");
-  const unidade = ur.rows[0];
-  
-  const fr = await pool.query("SELECT id, versao_atual FROM fichas WHERE aula_id = $1", [id]);
-  const ficha = fr.rows[0];
-  const vr = await pool.query(`SELECT id, numero_versao, conteudo_html, motivo, criado_em FROM fichas_versoes WHERE ficha_id = $1 AND numero_versao = $2`, [ficha.id, numero]);
-  if (vr.rows.length === 0) return res.status(404).type("text/plain").send("Versão não encontrada.");
-  
-  const cadeia = await cadeiaDeSuperiores(unidade.superior_id);
-  res.render("ficha-versao", { titulo: `Versão v${vr.rows[0].numero_versao} — ${unidade.titulo}`, unidade, ficha, cadeia, versao: vr.rows[0] });
-});
-
-app.post("/unidades/:id/ficha/versoes/:numero/restaurar", async (req, res) => {
-  const id = Number(req.params.id);
-  const numero = Number(req.params.numero);
-  
-  const fr = await pool.query("SELECT id, versao_atual, modelo FROM fichas WHERE aula_id = $1", [id]);
-  const ficha = fr.rows[0];
-  const vr = await pool.query(`SELECT numero_versao, conteudo_html FROM fichas_versoes WHERE ficha_id = $1 AND numero_versao = $2`, [ficha.id, numero]);
-  const versao = vr.rows[0];
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    if (ficha.modelo === "novo") {
-      let dados = { problema: "", apresentacao: "" };
-      try { dados = JSON.parse(versao.conteudo_html); } catch (e) {}
-      const up = await client.query(`UPDATE fichas SET problema = $1, apresentacao = $2, versao_atual = versao_atual + 1, atualizado_em = now() WHERE id = $3 RETURNING versao_atual`, [dados.problema, dados.apresentacao, ficha.id]);
-      await client.query(`INSERT INTO fichas_versoes (ficha_id, numero_versao, conteudo_html, motivo, estado_texto, estado_bibliografia) VALUES ($1, $2, $3, $4, 'rascunho', 'pendente')`, [ficha.id, up.rows[0].versao_atual, versao.conteudo_html, `Restauração da v${numero}`]);
-    } else {
-      const up = await client.query(`UPDATE fichas SET conteudo_html = $1, versao_atual = versao_atual + 1, atualizado_em = now() WHERE id = $2 RETURNING versao_atual`, [versao.conteudo_html, ficha.id]);
-      await client.query(`INSERT INTO fichas_versoes (ficha_id, numero_versao, conteudo_html, motivo, estado_texto, estado_bibliografia) VALUES ($1, $2, $3, $4, 'rascunho', 'pendente')`, [ficha.id, up.rows[0].versao_atual, versao.conteudo_html, `Restauração da v${numero}`]);
-    }
-    await client.query("COMMIT");
-    res.redirect(`/unidades/${id}?salvo=1`);
-  } catch (err) {
-    await client.query("ROLLBACK");
-    res.status(500).type("text/plain").send("Erro ao restaurar.");
-  } finally {
-    client.release();
+  // [ALTERADO] Se nada mudou, volta sem gravar
+  if ((ficha.problema || "") === problema && (ficha.apresentacao || "") === apresentacao) {
+    return res.redirect(`/unidades/${id}?salvo=0`);
   }
+
+  // [ALTERADO] UPDATE simples, sem transação de versão, sem INSERT em fichas_versoes
+  await pool.query(
+    `UPDATE fichas
+        SET problema = $1, apresentacao = $2, atualizado_em = now()
+      WHERE id = $3`,
+    [problema, apresentacao, ficha.id]
+  );
+
+  res.redirect(`/unidades/${id}?salvo=1`);
 });
 
+// [REMOVIDO] GET  /unidades/:id/ficha/versoes
+// [REMOVIDO] GET  /unidades/:id/ficha/versoes/:numero
+// [REMOVIDO] POST /unidades/:id/ficha/versoes/:numero/restaurar
 // ==========================================
 // BIBLIOGRAFIA (OBRAS)
 // ==========================================
@@ -665,7 +563,7 @@ app.post("/obras/mesclar", async (req, res) => {
   try {
     await client.query("BEGIN");
     await client.query("UPDATE usos SET obra_id = $1, atualizado_em = now() WHERE obra_id = $2", [vencedoraId, perdedoraId]);
-    
+
     const autoresPerdedora = await client.query("SELECT nome, ordem, pais FROM obras_autores WHERE obra_id = $1 ORDER BY ordem", [perdedoraId]);
     const maxOrdemR = await client.query("SELECT COALESCE(MAX(ordem), 0) AS max_ordem FROM obras_autores WHERE obra_id = $1", [vencedoraId]);
     let proximaOrdem = maxOrdemR.rows[0].max_ordem + 1;
@@ -725,7 +623,7 @@ app.get("/obras/:id", async (req, res) => {
   }
 
   const totalAulasDistintasR = await pool.query("SELECT COUNT(DISTINCT aula_id)::int AS total FROM usos WHERE obra_id = $1", [id]);
-  
+
   obra.rotuloTipoMaterial = ROTULO_TIPO_MATERIAL[obra.tipo_material] || obra.tipo_material;
 
   const usos = usosR.rows.map((u) => ({
@@ -801,7 +699,7 @@ app.post("/obras/:id/excluir", async (req, res) => {
   const id = Number(req.params.id);
   const r = await pool.query("SELECT id, titulo, arquivada FROM obras WHERE id = $1", [id]);
   if (r.rows.length === 0) return res.status(404).type("text/plain").send("Obra não encontrada.");
-  
+
   const usosR = await pool.query(`SELECT a.titulo FROM usos u JOIN unidades a ON a.id = u.aula_id WHERE u.obra_id = $1`, [id]);
   if (usosR.rows.length > 0) return res.status(400).type("text/plain").send("Esta obra está em uso em aulas. Remova os usos antes de excluir.");
 
@@ -829,7 +727,7 @@ app.get("/unidades/:id/usos/:uso_id/editar", async (req, res) => {
   const usoId = Number(req.params.uso_id);
   const ur = await pool.query("SELECT id, tipo, titulo, superior_id FROM unidades WHERE id = $1", [id]);
   const aula = ur.rows[0];
-  
+
   const usoR = await pool.query(`SELECT id, obra_id, papel, modalidade, orientacao FROM usos WHERE id = $1 AND aula_id = $2`, [usoId, id]);
   const uso = usoR.rows[0];
   const or = await pool.query(`SELECT o.id, o.titulo, COALESCE((SELECT STRING_AGG(oa.nome, ', ' ORDER BY oa.ordem) FROM obras_autores oa WHERE oa.obra_id = o.id), '') AS autores FROM obras o WHERE o.arquivada = false ORDER BY o.titulo`);
@@ -968,12 +866,13 @@ app.get("/buscar", async (req, res) => {
 
   const padrao = `%${q}%`;
   try {
+    // [ALTERADO] Busca não olha mais conteudo_html (modelo antigo removido)
     const r = await pool.query(
       `WITH RECURSIVE arvore AS (SELECT id AS raiz_id, id, titulo, superior_id, 1 AS nivel FROM unidades WHERE arquivada = false UNION ALL SELECT a.raiz_id, u.id, u.titulo, u.superior_id, a.nivel + 1 FROM unidades u JOIN arvore a ON u.id = a.superior_id),
        caminhos AS (SELECT raiz_id, STRING_AGG(titulo, ' › ' ORDER BY nivel DESC) AS caminho FROM arvore GROUP BY raiz_id)
-       SELECT u.id, u.tipo, u.titulo, u.codigo, u.descricao, u.pergunta_norteadora, f.modelo, f.problema, f.apresentacao, f.conteudo_html, c.caminho
+       SELECT u.id, u.tipo, u.titulo, u.codigo, u.descricao, u.pergunta_norteadora, f.problema, f.apresentacao, c.caminho
          FROM unidades u LEFT JOIN fichas f ON f.aula_id = u.id LEFT JOIN caminhos c ON c.raiz_id = u.id
-        WHERE u.arquivada = false AND (u.titulo ILIKE $1 OR u.descricao ILIKE $1 OR u.pergunta_norteadora ILIKE $1 OR f.problema ILIKE $1 OR f.apresentacao ILIKE $1 OR f.conteudo_html ILIKE $1)
+        WHERE u.arquivada = false AND (u.titulo ILIKE $1 OR u.descricao ILIKE $1 OR u.pergunta_norteadora ILIKE $1 OR f.problema ILIKE $1 OR f.apresentacao ILIKE $1)
         ORDER BY u.tipo, u.titulo LIMIT 200`, [padrao]
     );
 
@@ -991,8 +890,8 @@ app.get("/buscar", async (req, res) => {
       if (u.titulo && u.titulo.toLowerCase().includes(q.toLowerCase())) campo = "Título";
       else if (u.descricao && u.descricao.toLowerCase().includes(q.toLowerCase())) { campo = "Descrição"; trecho = extrairTrecho(u.descricao, q); }
       else if (u.pergunta_norteadora && u.pergunta_norteadora.toLowerCase().includes(q.toLowerCase())) { campo = "Pergunta norteadora"; trecho = extrairTrecho(u.pergunta_norteadora, q); }
-      else if (u.modelo === "novo") { for (const [k, rotulo] of [["problema", "Problema da aula"], ["apresentacao", "Apresentação"]]) { if (u[k] && u[k].toLowerCase().includes(q.toLowerCase())) { campo = rotulo; trecho = extrairTrecho(u[k], q); break; } } }
-      else if (u.conteudo_html && u.conteudo_html.toLowerCase().includes(q.toLowerCase())) { campo = "Conteúdo da ficha"; trecho = extrairTrecho(u.conteudo_html, q); }
+      else if (u.problema && u.problema.toLowerCase().includes(q.toLowerCase())) { campo = "Problema da aula"; trecho = extrairTrecho(u.problema, q); }
+      else if (u.apresentacao && u.apresentacao.toLowerCase().includes(q.toLowerCase())) { campo = "Apresentação"; trecho = extrairTrecho(u.apresentacao, q); }
       return { ...u, campo, trecho, rotuloTipo: ROTULO_TIPO[u.tipo] || u.tipo };
     });
 
@@ -1019,9 +918,10 @@ app.get("/unidades/:id", async (req, res) => {
   const cadeia = await cadeiaDeSuperiores(unidade.superior_id);
   const proximo = PROXIMO_NIVEL[unidade.tipo];
 
+  // [ALTERADO] Ficha carregada só com campos do modelo novo (sem modelo, sem versao_atual)
   let ficha = null;
   if (unidade.tipo === "aula") {
-    const fr = await pool.query(`SELECT id, conteudo_html, versao_atual, criado_em, atualizado_em, modelo, problema, apresentacao FROM fichas WHERE aula_id = $1`, [id]);
+    const fr = await pool.query(`SELECT id, problema, apresentacao, criado_em, atualizado_em FROM fichas WHERE aula_id = $1`, [id]);
     if (fr.rows.length > 0) ficha = fr.rows[0];
   }
 
@@ -1064,7 +964,11 @@ app.get("/unidades/:id", async (req, res) => {
     salvo: req.query.salvo === "1", nadaMudou: req.query.salvo === "0"
   });
 });
+// ==========================================
+// EXPORTAÇÕES
+// ==========================================
 
+// [MANTIDA] Exportação de livros — sem alterações
 app.get("/exportar/livros", async (req, res) => {
   try {
     const obrasR = await pool.query(`SELECT o.id, o.titulo, o.tipo_material, COALESCE((SELECT STRING_AGG(oa.nome, ', ' ORDER BY oa.ordem) FROM obras_autores oa WHERE oa.obra_id = o.id), '') AS autores FROM obras o WHERE o.arquivada = false ORDER BY o.titulo`);
@@ -1091,6 +995,133 @@ app.get("/exportar/livros", async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="${nomeArquivoExportacao("livros")}"`);
     res.type("application/json").send(JSON.stringify(json, null, 2));
   } catch (err) { res.status(500).type("text/plain").send("Erro ao exportar livros."); }
+});
+
+// [NOVO] Exporta obras que têm ≥ 2 usos como ficção-âncora em aulas distintas.
+// Inclui a obra completa (todos os usos dela), no mesmo formato do /exportar/livros.
+app.get("/exportar/ficcoes-ancora", async (req, res) => {
+  try {
+    // 1) IDs das obras que têm pelo menos 2 usos como ficcao_ancora em aulas distintas
+    const elegiveisR = await pool.query(
+      `SELECT u.obra_id
+         FROM usos u
+        WHERE u.papel = 'ficcao_ancora'
+        GROUP BY u.obra_id
+       HAVING COUNT(DISTINCT u.aula_id) >= 2`
+    );
+    const obraIds = elegiveisR.rows.map((r) => r.obra_id);
+
+    if (obraIds.length === 0) {
+      const json = { versao_formato: 1, exportado_em: new Date().toISOString(), obras: [] };
+      res.setHeader("Content-Disposition", `attachment; filename="${nomeArquivoExportacao("ficcoes-ancora")}"`);
+      return res.type("application/json").send(JSON.stringify(json, null, 2));
+    }
+
+    // 2) Obras elegíveis (completas, com autores)
+    const obrasR = await pool.query(
+      `SELECT o.id, o.titulo, o.tipo_material,
+              COALESCE((SELECT STRING_AGG(oa.nome, ', ' ORDER BY oa.ordem)
+                        FROM obras_autores oa WHERE oa.obra_id = o.id), '') AS autores
+         FROM obras o
+        WHERE o.arquivada = false AND o.id = ANY($1::bigint[])
+        ORDER BY o.titulo`,
+      [obraIds]
+    );
+
+    // 3) Todos os usos dessas obras (não só os de ficção-âncora)
+    const usosR = await pool.query(
+      `SELECT u.id AS uso_id, u.obra_id, u.papel, u.modalidade, u.orientacao, u.validado_em,
+              a.id AS aula_id, a.titulo AS aula_titulo,
+              (EXISTS (SELECT 1 FROM usos u2 WHERE u2.obra_id = u.obra_id AND u2.aula_id <> u.aula_id)
+                AND (u.validado_em IS NULL
+                     OR EXISTS (SELECT 1 FROM usos u3
+                                 WHERE u3.obra_id = u.obra_id
+                                   AND u3.aula_id <> u.aula_id
+                                   AND u3.atualizado_em > u.validado_em))) AS a_avaliar
+         FROM usos u JOIN unidades a ON a.id = u.aula_id
+        WHERE u.obra_id = ANY($1::bigint[])
+        ORDER BY a.titulo`,
+      [obraIds]
+    );
+
+    // 4) Recortes desses usos
+    const usosIds = usosR.rows.map((u) => u.uso_id);
+    let recortesPorUso = {};
+    if (usosIds.length > 0) {
+      const rr = await pool.query(
+        `SELECT uso_id, rotulo, tipo, observacao, ordem
+           FROM usos_recortes
+          WHERE uso_id = ANY($1::bigint[])
+          ORDER BY uso_id, ordem, id`,
+        [usosIds]
+      );
+      for (const r of rr.rows) {
+        if (!recortesPorUso[r.uso_id]) recortesPorUso[r.uso_id] = [];
+        recortesPorUso[r.uso_id].push(r);
+      }
+    }
+
+    // 5) Caminhos curriculares das aulas envolvidas
+    const aulasIds = [...new Set(usosR.rows.map((u) => u.aula_id))];
+    const caminhosPorAula = {};
+    if (aulasIds.length > 0) {
+      const caminhosR = await pool.query(
+        `WITH RECURSIVE arvore AS (
+           SELECT id AS raiz_id, id, titulo, superior_id, 1 AS nivel
+             FROM unidades WHERE id = ANY($1::bigint[])
+           UNION ALL
+           SELECT a.raiz_id, u.id, u.titulo, u.superior_id, a.nivel + 1
+             FROM unidades u JOIN arvore a ON u.id = a.superior_id
+         )
+         SELECT raiz_id, STRING_AGG(titulo, ' › ' ORDER BY nivel DESC) AS caminho
+           FROM arvore GROUP BY raiz_id`,
+        [aulasIds]
+      );
+      for (const row of caminhosR.rows) caminhosPorAula[row.raiz_id] = row.caminho;
+    }
+
+    // 6) Montar JSON no mesmo formato do /exportar/livros
+    const obrasMap = new Map();
+    for (const o of obrasR.rows) {
+      obrasMap.set(o.id, {
+        titulo: o.titulo,
+        autores: o.autores ? o.autores.split(", ") : [],
+        tipo_material: o.tipo_material,
+        usos: []
+      });
+    }
+    for (const u of usosR.rows) {
+      const obra = obrasMap.get(u.obra_id); if (!obra) continue;
+      obra.usos.push({
+        aula_titulo: u.aula_titulo,
+        aula_caminho: caminhosPorAula[u.aula_id] || "",
+        papel: ROTULO_PAPEL[u.papel] || u.papel,
+        modalidade: ROTULO_MODALIDADE[u.modalidade] || u.modalidade,
+        orientacao: u.orientacao || null,
+        recortes: (recortesPorUso[u.uso_id] || []).map((r) => ({
+          tipo: r.tipo,
+          rotulo: r.rotulo || null,
+          observacao: r.observacao || null
+        })),
+        estado: u.a_avaliar ? "A Avaliar" : "Validado"
+      });
+    }
+
+    const json = {
+      versao_formato: 1,
+      exportado_em: new Date().toISOString(),
+      filtro: "obras com >= 2 usos como ficcao_ancora em aulas distintas",
+      obras: Array.from(obrasMap.values()).map((o) => ({
+        ...o,
+        tipo_material: ROTULO_TIPO_MATERIAL[o.tipo_material] || o.tipo_material
+      }))
+    };
+    res.setHeader("Content-Disposition", `attachment; filename="${nomeArquivoExportacao("ficcoes-ancora")}"`);
+    res.type("application/json").send(JSON.stringify(json, null, 2));
+  } catch (err) {
+    console.error("Erro ao exportar ficções-âncora:", err.message);
+    res.status(500).type("text/plain").send("Erro ao exportar ficções-âncora.");
+  }
 });
 
 app.get("/exportar/ementa", async (req, res) => {
@@ -1124,55 +1155,9 @@ app.get("/exportar/ementa", async (req, res) => {
   } catch (err) { res.status(500).type("text/plain").send("Erro ao exportar ementa."); }
 });
 
-app.get("/health", async (req, res) => {
-  try {
-    const r = await pool.query("SELECT COUNT(*)::int AS total FROM unidades WHERE arquivada = false");
-    res.json({ status: "ok", service: "literatura-critica-comparada-v2", banco: "conectado", unidades: r.rows[0].total });
-  } catch (err) { res.status(500).json({ status: "erro", banco: "falhou", mensagem: err.message }); }
-});
-
-app.post("/unidades/:id/temas/importar", express.json({ limit: "5mb" }), async (req, res) => {
-  const id = Number(req.params.id);
-  const dr = await pool.query("SELECT id, tipo, titulo FROM unidades WHERE id = $1 AND arquivada = false", [id]);
-  if (dr.rows.length === 0 || dr.rows[0].tipo !== "disciplina") return res.status(400).type("text/plain").send("Disciplina inválida.");
-
-  let entrada = typeof req.body.texto === "string" ? req.body.texto.split("\n").map((l) => l.trim()).filter((l) => l.length > 0).map((linha) => { const m = linha.match(/^([0-9]+(?:\.[0-9]+)*)\s*[—–\-\.]\s*(.+)$/); return m ? { codigo: m[1].trim(), titulo: m[2].trim() } : { codigo: null, titulo: linha }; }) : (Array.isArray(req.body) ? req.body : req.body && req.body.temas);
-  if (!Array.isArray(entrada) || entrada.length === 0) return res.status(400).type("text/plain").send("Nenhum tema encontrado.");
-
-  const temas = [];
-  const erros = [];
-  entrada.forEach((t, i) => {
-    const titulo = String((t && t.titulo) || "").trim();
-    if (!titulo) { erros.push("Item " + (i + 1) + ": título obrigatório."); return; }
-    temas.push({ titulo, codigo: String((t && t.codigo) || "").trim() || null, pergunta: String((t && t.pergunta_norteadora) || "").trim() || null });
-  });
-  if (erros.length > 0) return res.status(400).json({ erros });
-
-  const client = await pool.connect();
-  try {
-    await client.query("BEGIN");
-    const criados = [];
-    for (const t of temas) {
-      const r = await client.query("INSERT INTO unidades (tipo, titulo, codigo, superior_id, descricao, pergunta_norteadora) VALUES ('tema', $1, $2, $3, NULL, $4) RETURNING id, titulo", [t.titulo, t.codigo, id, t.pergunta]);
-      criados.push(r.rows[0]);
-    }
-    await client.query("COMMIT");
-    if (req.is("application/json")) return res.json({ ok: true, criados });
-    res.redirect("/unidades/" + id + "?salvo=1");
-  } catch (err) {
-    await client.query("ROLLBACK");
-    res.status(500).type("text/plain").send("Erro ao importar.");
-  } finally {
-    client.release();
-  }
-});
-
-app.get("/unidades/:id/temas/importar", async (req, res) => {
-  const id = Number(req.params.id);
-  const dr = await pool.query("SELECT id, tipo, titulo, codigo, superior_id FROM unidades WHERE id = $1 AND arquivada = false", [id]);
-  if (dr.rows.length === 0 || dr.rows[0].tipo !== "disciplina") return res.status(400).type("text/plain").send("Disciplina inválida.");
-  res.render("temas-importar", { titulo: "Importar Temas — " + dr.rows[0].titulo, disciplina: dr.rows[0], cadeia: await cadeiaDeSuperiores(dr.rows[0].superior_id), erros: [] });
-});
+// ==========================================
+// INFOS E HEALTH
+// ==========================================
 
 app.get("/infos", async (req, res) => {
   try {
@@ -1199,5 +1184,15 @@ app.get("/infos", async (req, res) => {
     res.status(500).type("text/plain").send("Erro ao carregar as estatísticas.");
   }
 });
+
+app.get("/health", async (req, res) => {
+  try {
+    const r = await pool.query("SELECT COUNT(*)::int AS total FROM unidades WHERE arquivada = false");
+    res.json({ status: "ok", service: "literatura-critica-comparada-v2", banco: "conectado", unidades: r.rows[0].total });
+  } catch (err) { res.status(500).json({ status: "erro", banco: "falhou", mensagem: err.message }); }
+});
+
+// [REMOVIDO] GET  /unidades/:id/temas/importar
+// [REMOVIDO] POST /unidades/:id/temas/importar
 
 app.listen(PORT, () => { console.log(`Servidor ouvindo em http://localhost:${PORT}`); });
