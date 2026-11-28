@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><%= autor.nome %> — Literatura Crítica Comparada</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/estilo.css">
+  <style>
+    /* Estilo para a grade de obras */
+    .lista-obras-autor { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 1.5rem; margin-top: 2rem; }
+    .card-obra { border: 1px solid rgba(150,150,150,0.3); border-radius: 8px; padding: 1rem; display: flex; gap: 1rem; align-items: flex-start; transition: 0.2s; }
+    .card-obra:hover { background: rgba(150,150,150,0.05); }
+    .capa-obra { width: 60px; height: 90px; object-fit: cover; border-radius: 4px; box-shadow: 0 2px 4px rgba(0,0,0,0.1); }
+    .detalhe-obra { display: flex; flex-direction: column; gap: 0.25rem; flex: 1; }
+    .titulo-obra { font-weight: bold; font-size: 1.05rem; color: inherit; text-decoration: none; }
+    .titulo-obra:hover { text-decoration: underline; }
+    .meta-obra { font-size: 0.85rem; color: #666; }
+  </style>
+</head>
+<body>
+  <%- include('./partials/navbar') %>
+
+  <p class="caminho">
+    <a href="/">Início</a> › <a href="/autores">Autores</a> › <%= autor.nome %>
+  </p>
+
+  <h1><%= autor.nome %></h1>
+  <p class="subtitulo">
+    <%= autor.pais ? autor.pais + ' · ' : '' %><%= obras.length %> obra<%= obras.length === 1 ? '' : 's' %> no acervo.
+  </p>
+
+  <hr class="divisor">
+
+  <% if (obras.length === 0) { %>
+    <p class="aviso-vazio">Nenhuma obra encontrada no acervo ativo para este autor.</p>
+  <% } else { %>
+    <ul class="lista-obras-autor">
+      <% for (const o of obras) { %>
+        <li class="card-obra">
+          <% if (o.capa_url) { %>
+            <img src="<%= o.capa_url %>" alt="" class="capa-obra">
+          <% } else { %>
+            <!-- Se não tiver capa, coloca um espacinho vazio pra alinhar o texto -->
+            <div style="width: 60px; height: 90px; background: #eee; border-radius: 4px; border: 1px solid #ddd;"></div>
+          <% } %>
+          
+          <div class="detalhe-obra">
+            <a href="/obras/<%= o.id %>" class="titulo-obra"><%= o.titulo %></a>
+            <div class="meta-obra">
+              <%= o.tipo_material ? o.tipo_material.charAt(0).toUpperCase() + o.tipo_material.slice(1) : '' %>
+              <%= o.editora ? ' · ' + o.editora : '' %>
+            </div>
+            <div class="meta-obra" style="margin-top: auto; font-size: 0.8rem; color: #8c3c36;">
+              <%= o.total_usos %> uso<%= o.total_usos === 1 ? '' : 's' %> em aulas
+            </div>
+          </div>
+        </li>
+      <% } %>
+    </ul>
+  <% } %>
+
+  <p style="margin-top: 2rem;">
+    <a href="/autores" class="botao-ghost">Voltar para Autores</a>
+  </p>
+
+  <%- include('./partials/botoes-flutuantes') %>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Autores — Literatura Crítica Comparada</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="stylesheet" href="/estilo.css">
+  <style>
+    .barra-filtros { margin-bottom: 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
+    .busca-autor { display: flex; gap: 0.5rem; max-width: 400px; }
+    .busca-autor input { flex: 1; padding: 0.5rem; border: 1px solid #ccc; border-radius: 4px; background: transparent; color: inherit; }
+    .busca-autor button { padding: 0.5rem 1rem; border: 1px solid #ccc; border-radius: 4px; background: transparent; cursor: pointer; color: inherit; }
+    
+    .filtros-capsula { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+    .capsula { padding: 0.3rem 0.8rem; border-radius: 20px; border: 1px solid #ccc; font-size: 0.85rem; text-decoration: none; color: inherit; background: transparent; transition: 0.2s; }
+    .capsula:hover { background: rgba(150,150,150,0.1); }
+    .capsula.ativa { background: #8c3c36; color: white; border-color: #8c3c36; } 
+    
+    .lista-autores { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 1rem; }
+    .card-autor { padding: 1rem; border: 1px solid rgba(150,150,150,0.3); border-radius: 8px; display: flex; flex-direction: column; gap: 0.5rem; }
+    .card-autor h3 { margin: 0; font-size: 1.1rem; }
+    .card-autor .meta { font-size: 0.85rem; color: #666; }
+    .btn-limpar { font-size: 0.85rem; color: #c0392b; text-decoration: none; margin-left: 10px; }
+    .btn-limpar:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <%- include('./partials/navbar') %>
+
+  <p class="caminho">
+    <a href="/">Início</a> › Autores
+  </p>
+
+  <h1>Autores</h1>
+
+  <div class="barra-filtros">
+    <form action="/autores" method="GET" class="busca-autor">
+      <input type="search" name="q" placeholder="Buscar por nome do autor..." value="<%= filtros.q %>">
+      <% if (filtros.pais) { %><input type="hidden" name="pais" value="<%= filtros.pais %>"><% } %>
+      <% if (filtros.editora) { %><input type="hidden" name="editora" value="<%= filtros.editora %>"><% } %>
+      <button type="submit">Buscar</button>
+      
+      <% if (temFiltro) { %>
+        <a href="/autores" class="btn-limpar">Limpar filtros</a>
+      <% } %>
+    </form>
+
+    <% if (temFiltro) { %>
+      <!-- Só mostra a linha de Países se houver opções -->
+      <% if (opcoesPaises.length > 0) { %>
+        <div class="filtros-capsula" style="margin-top: 0.5rem;">
+          <strong style="font-size: 0.9rem; margin-right: 0.5rem;">País:</strong>
+          <a href="/autores?<%= filtros.q ? 'q='+filtros.q+'&' : '' %><%= filtros.editora ? 'editora='+filtros.editora : '' %>" class="capsula <%= !filtros.pais ? 'ativa' : '' %>">Todos</a>
+          <% for (let p of opcoesPaises) { %>
+            <a href="/autores?<%= filtros.q ? 'q='+filtros.q+'&' : '' %>pais=<%= encodeURIComponent(p) %><%= filtros.editora ? '&editora='+encodeURIComponent(filtros.editora) : '' %>" class="capsula <%= filtros.pais === p ? 'ativa' : '' %>"><%= p %></a>
+          <% } %>
+        </div>
+      <% } %>
+
+      <!-- Só mostra a linha de Editoras se houver opções -->
+      <% if (opcoesEditoras.length > 0) { %>
+        <div class="filtros-capsula">
+          <strong style="font-size: 0.9rem; margin-right: 0.5rem;">Editora:</strong>
+          <a href="/autores?<%= filtros.q ? 'q='+filtros.q+'&' : '' %><%= filtros.pais ? 'pais='+encodeURIComponent(filtros.pais) : '' %>" class="capsula <%= !filtros.editora ? 'ativa' : '' %>">Todas</a>
+          <% for (let e of opcoesEditoras) { %>
+            <a href="/autores?<%= filtros.q ? 'q='+filtros.q+'&' : '' %><%= filtros.pais ? 'pais='+encodeURIComponent(filtros.pais)+'&' : '' %>editora=<%= encodeURIComponent(e) %>" class="capsula <%= filtros.editora === e ? 'ativa' : '' %>"><%= e %></a>
+          <% } %>
+        </div>
+      <% } %>
+    <% } %>
+  </div>
+
+  <hr class="divisor">
+
+  <% if (!temFiltro && autores.length > 0) { %>
+    <p class="aviso-vazio" style="text-align: center; margin-top: 3rem;">
+      Faça uma busca por nome para encontrar um autor.
+    </p>
+    <ul class="lista-autores" style="display: none;">
+  <% } else { %>
+    <p class="contador-resultados">
+      <%= autores.length %> autor<%= autores.length === 1 ? '' : 'es' %> encontrado<%= autores.length === 1 ? '' : 's' %>.
+    </p>
+
+    <% if (autores.length === 0) { %>
+      <p class="aviso-vazio">Nenhum autor encontrado.</p>
+    <% } else { %>
+      <ul class="lista-autores">
+    <% } %>
+  <% } %>
+
+      <% for (const a of autores) { %>
+        <li class="card-autor">
+          <h3><a href="/autor/<%= encodeURIComponent(a.autor) %>" style="text-decoration: none; color: inherit;"><%= a.autor %></a></h3>
+          <div class="meta">
+            <%= a.pais ? a.pais + ' · ' : '' %><%= a.total_obras %> obra<%= a.total_obras === 1 ? '' : 's' %>
+          </div>
+          <div class="meta" style="margin-top: auto; font-size: 0.8rem;">
+            <%= a.total_usos %> uso<%= a.total_usos === 1 ? '' : 's' %> em aulas
+          </div>
+        </li>
+      <% } %>
+      
+      </ul>
+
+  <%- include('./partials/botoes-flutuantes') %>
+</body>
+</html>

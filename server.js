@@ -466,6 +466,117 @@ app.get("/obras/nova", (req, res) => {
   });
 });
 
+app.get("/autores", async (req, res) => {
+  try {
+    const busca = String(req.query.q || "").trim();
+    const paisFiltro = String(req.query.pais || "").trim();
+    const editoraFiltro = String(req.query.editora || "").trim();
+
+    const condicoes = [];
+    const params = [];
+
+    if (busca) {
+      params.push(`%${busca}%`);
+      condicoes.push(`oa.nome ILIKE $${params.length}`);
+    }
+
+    if (paisFiltro) {
+      params.push(paisFiltro);
+      condicoes.push(`oa.pais = $${params.length}`);
+    }
+
+    if (editoraFiltro) {
+      params.push(editoraFiltro);
+      condicoes.push(`EXISTS (
+        SELECT 1 FROM obras o2 
+        WHERE o2.id = oa.obra_id AND o2.editora = $${params.length} AND o2.arquivada = false
+      )`);
+    }
+
+    const where = condicoes.length > 0 ? `WHERE ${condicoes.join(" AND ")}` : "";
+
+    // 1) Query Principal: Busca os autores
+    const queryAutores = `
+      SELECT oa.nome AS autor, oa.pais,
+             COUNT(DISTINCT oa.obra_id)::int AS total_obras,
+             COUNT(u.id)::int AS total_usos
+        FROM obras_autores oa
+        JOIN obras o ON o.id = oa.obra_id AND o.arquivada = false
+        LEFT JOIN usos u ON u.obra_id = o.id
+        ${where}
+       GROUP BY oa.nome, oa.pais
+       ORDER BY oa.nome
+    `;
+    const autoresR = await pool.query(queryAutores, params);
+
+    // 2) Queries de Opções: Busca os países e editoras apenas dos autores que a busca retornou!
+    let opcoesPaises = [];
+    let opcoesEditoras = [];
+
+    if (autoresR.rows.length > 0) {
+      // Extrai os nomes únicos dos autores encontrados
+      const nomesAutores = [...new Set(autoresR.rows.map(r => r.autor))];
+
+      // Busca os países e editoras apenas para esses autores específicos
+      const opcoesR = await pool.query(`
+        SELECT DISTINCT oa.pais, o.editora
+          FROM obras_autores oa
+          JOIN obras o ON o.id = oa.obra_id AND o.arquivada = false
+         WHERE oa.nome = ANY($1::text[])
+      `, [nomesAutores]);
+
+      // Filtra e ordena os arrays para a view
+      opcoesPaises = [...new Set(opcoesR.rows.map(r => r.pais).filter(Boolean))].sort();
+      opcoesEditoras = [...new Set(opcoesR.rows.map(r => r.editora).filter(Boolean))].sort();
+    }
+
+    res.render("autores-lista", {
+      titulo: "Autores",
+      autores: autoresR.rows,
+      filtros: { q: busca, pais: paisFiltro, editora: editoraFiltro },
+      opcoesPaises,
+      opcoesEditoras,
+      temFiltro: Boolean(busca || paisFiltro || editoraFiltro)
+    });
+  } catch (err) {
+    console.error("Erro na lista de autores:", err.message);
+    res.status(500).type("text/plain").send("Erro ao carregar a lista de autores.");
+  }
+});
+
+app.get("/autor/:nome", async (req, res) => {
+  const nomeAutor = decodeURIComponent(req.params.nome);
+  
+  try {
+    // 1) Busca as obras desse autor
+    const obrasR = await pool.query(`
+      SELECT o.id, o.titulo, o.tipo_material, o.capa_url, o.editora,
+             COUNT(u.id)::int AS total_usos
+        FROM obras o
+        JOIN obras_autores oa ON oa.obra_id = o.id
+        LEFT JOIN usos u ON u.obra_id = o.id
+       WHERE oa.nome = $1 AND o.arquivada = false
+       GROUP BY o.id
+       ORDER BY o.titulo
+    `, [nomeAutor]);
+
+    // 2) Pega o país (pode haver mais de um cadastrado, pegamos o primeiro para exibir no título)
+    const autorR = await pool.query(`
+      SELECT pais FROM obras_autores WHERE nome = $1 AND pais IS NOT NULL AND pais <> '' LIMIT 1
+    `, [nomeAutor]);
+    const pais = autorR.rows.length > 0 ? autorR.rows[0].pais : null;
+
+    res.render("autor-detalhe", {
+      titulo: nomeAutor,
+      autor: { nome: nomeAutor, pais },
+      obras: obrasR.rows
+    });
+  } catch (err) {
+    console.error("Erro ao carregar autor:", err.message);
+    res.status(500).type("text/plain").send("Erro ao carregar as obras do autor.");
+  }
+});
+
 app.post("/obras/nova", async (req, res) => {
   const titulo = String(req.body.titulo || "").trim();
   const tipo_material = String(req.body.tipo_material || "livro").trim();

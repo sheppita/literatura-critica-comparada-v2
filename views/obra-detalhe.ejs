@@ -34,7 +34,8 @@
       <p class="subtitulo">
         <%= obra.rotuloTipoMaterial %>
         <% if (autores.length > 0) { %>
-          · <%= autores.map(a => a.nome).join(', ') %>
+          <!-- AQUI ESTÁ A MUDANÇA DO PAÍS DO AUTOR -->
+          · <%= autores.map(a => a.pais ? `${a.nome} (${a.pais})` : a.nome).join(', ') %>
         <% } %>
         <% if (obra.editora) { %>
           · <%= obra.editora %>
